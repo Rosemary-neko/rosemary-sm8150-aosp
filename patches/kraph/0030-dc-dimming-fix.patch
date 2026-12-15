@@ -1,0 +1,89 @@
+From da87deb228166a4426c6d99fc8c4d2659b5f73d3 Mon Sep 17 00:00:00 2001
+From: dsh <dsh@local>
+Date: Tue, 15 Dec 2026 19:09:28 +0800
+Subject: [PATCH] dc_dimming: skip non-DSI connectors and init dimlayer state
+
+---
+ drivers/gpu/drm/msm/sde/sde_connector.c | 21 ++++++++++++---------
+ drivers/gpu/drm/msm/sde/sde_crtc.c      |  4 ++--
+ 2 files changed, 14 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/sde/sde_connector.c b/drivers/gpu/drm/msm/sde/sde_connector.c
+index 6f177e9..ebe6907 100644
+--- a/drivers/gpu/drm/msm/sde/sde_connector.c
++++ b/drivers/gpu/drm/msm/sde/sde_connector.c
+@@ -2938,17 +2938,19 @@ static uint32_t brightness_to_dc_alpha(uint32_t brightness)
+ void sde_connector_dc_get_current_alpha(struct drm_connector *connector,
+ 			uint32_t brightness, uint32_t *alpha)
+ {
++	struct sde_connector *c_conn;
+ 	struct dsi_display *display = NULL;
+-	struct dsi_bridge *c_bridge = NULL;
+ 
+-	if (!connector || !connector->encoder || !connector->encoder->bridge) {
++	if (!connector || !alpha || !connector->encoder || !connector->encoder->bridge) {
+ 		SDE_ERROR("Invalid connector/encoder/bridge ptr\n");
+ 		return;
+ 	}
+ 
+-	c_bridge = to_dsi_bridge(connector->encoder->bridge);
+-	display = c_bridge->display;
++	c_conn = to_sde_connector(connector);
++	if (c_conn->connector_type != DRM_MODE_CONNECTOR_DSI)
++		return;
+ 
++	display = (struct dsi_display *) c_conn->display;
+ 	if (!display || !display->panel) {
+ 		SDE_ERROR("invalid display/panel ptr\n");
+ 		return;
+@@ -2960,19 +2962,20 @@ void sde_connector_dc_get_current_alpha(struct drm_connector *connector,
+ 
+ void sde_connector_dc_get_current_backlight(struct drm_connector *connector, uint32_t *brightness)
+ {
+-	struct sde_connector *c_conn = to_sde_connector(connector);
++	struct sde_connector *c_conn;
+ 	struct dsi_panel *panel = NULL;
+ 	struct dsi_display *display = NULL;
+-	struct dsi_bridge *c_bridge = NULL;
+ 
+-	if (!connector || !connector->encoder || !connector->encoder->bridge) {
++	if (!connector || !brightness || !connector->encoder || !connector->encoder->bridge) {
+ 		SDE_ERROR("Invalid connector/encoder/bridge ptr\n");
+ 		return;
+ 	}
+ 
+-	c_bridge = to_dsi_bridge(connector->encoder->bridge);
+-	display = c_bridge->display;
++	c_conn = to_sde_connector(connector);
++	if (c_conn->connector_type != DRM_MODE_CONNECTOR_DSI)
++		return;
+ 
++	display = (struct dsi_display *) c_conn->display;
+ 	if (!display || !display->panel) {
+ 		SDE_ERROR("invalid display/panel ptr\n");
+ 		return;
+diff --git a/drivers/gpu/drm/msm/sde/sde_crtc.c b/drivers/gpu/drm/msm/sde/sde_crtc.c
+index 18d2abb..f5d227c 100644
+--- a/drivers/gpu/drm/msm/sde/sde_crtc.c
++++ b/drivers/gpu/drm/msm/sde/sde_crtc.c
+@@ -5492,7 +5492,7 @@ static int _sde_crtc_check_secure_state(struct drm_crtc *crtc,
+ static uint32_t get_current_dc_brightness(struct sde_crtc_state *cstate)
+ {
+ 	int i;
+-	uint32_t brightness;
++	uint32_t brightness = 0;
+ 
+ 	for (i = 0; i < cstate->num_connectors; i++)
+ 		sde_connector_dc_get_current_backlight(cstate->connectors[i], &brightness);
+@@ -5502,7 +5502,7 @@ static uint32_t get_current_dc_brightness(struct sde_crtc_state *cstate)
+ static uint32_t get_current_dc_alpha(struct sde_crtc_state *cstate, uint32_t brightness)
+ {
+ 	int i;
+-	uint32_t alpha;
++	uint32_t alpha = 0;
+ 
+ 	for (i = 0; i < cstate->num_connectors; i++)
+ 		sde_connector_dc_get_current_alpha(cstate->connectors[i], brightness, &alpha);
+-- 
+2.43.0
+
