@@ -5,6 +5,10 @@ on:
 
 jobs:
   build:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [droidspaces, vanilla]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout patches
@@ -19,7 +23,7 @@ jobs:
         run: |
           sudo apt-get update -y
           for i in 1 2 3; do
-            if sudo apt-get install -y bc bison build-essential flex libssl-dev libelf-dev python3 device-tree-compiler libyaml-dev pkg-config gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi clang lld llvm; then
+            if sudo apt-get install -y bc bison build-essential flex libssl-dev libelf-dev python3 device-tree-compiler libyaml-dev pkg-config gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi clang lld llvm zip unzip; then
               echo "deps ok"; break
             fi
             sleep 5
@@ -41,9 +45,11 @@ jobs:
           echo "applied $(git log --oneline | wc -l)"
 
       - name: Apply Droidspaces patches
+        if: matrix.variant == 'droidspaces'
         run: python3 ci/apply_droidspaces.py k
 
       - name: Integrate NoMount
+        if: matrix.variant == 'droidspaces'
         run: python3 ci/apply_nomount.py k
 
       - name: Force NO_YAML in kernel dtc
@@ -67,6 +73,7 @@ jobs:
           grep -rn "ld.lld" arch/arm64/kernel/vdso/Makefile arch/arm64/Makefile 2>/dev/null | head -3
 
       - name: Merge container config into defconfig
+        if: matrix.variant == 'droidspaces'
         run: |
           cd k
           cat ../ci/droidspaces.config >> arch/arm64/configs/raphael_defconfig
@@ -94,14 +101,41 @@ jobs:
           make -j$(nproc) ARCH=arm64 O=out CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm KCFLAGS=-Wno-implicit-function-declaration dtbo.img 2>&1 | tail -20 || true
           ls -l out/arch/arm64/boot/ | head -20
 
+      - name: Package AnyKernel3 zip
+        run: |
+          set -euo pipefail
+          SRC=k/out/arch/arm64/boot
+          ZIP="Rosemary-${{ matrix.variant }}.zip"
+          rm -rf ak3 "$ZIP"
+          cp -r ci/ak3 ak3
+          cp ci/anykernel.sh ak3/anykernel.sh
+          cp "$SRC/Image.gz" ak3/Image.gz
+          cp "$SRC/dtbo.img" ak3/dtbo.img
+          if [ -f "$SRC/dtb" ]; then
+            cp "$SRC/dtb" ak3/dtb
+          else
+            python3 - <<'PY'
+          data = open('k/out/arch/arm64/boot/Image.gz-dtb', 'rb').read()
+          idx = data.rfind(b'\xd0\x0d\xfe\xed')
+          if idx <= 0:
+              raise SystemExit('dtb magic not found')
+          open('ak3/Image.gz', 'wb').write(data[:idx])
+          open('ak3/dtb', 'wb').write(data[idx:])
+          print('split Image.gz/dtb at', idx)
+          PY
+          fi
+          (cd ak3 && zip -r9 "../$ZIP" . -x ".git/*")
+          ls -lh "$ZIP"
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: kraph-build
+          name: kraph-build-${{ matrix.variant }}
           path: |
             k/out/arch/arm64/boot/Image.gz-dtb
             k/out/arch/arm64/boot/Image.gz
             k/out/arch/arm64/boot/dtbo.img
             k/out/arch/arm64/boot/dtb.img
             k/out/arch/arm64/boot/dtb
+            Rosemary-${{ matrix.variant }}.zip
           if-no-files-found: warn
