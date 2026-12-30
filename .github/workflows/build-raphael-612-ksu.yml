@@ -1,0 +1,105 @@
+name: Build Raphael 6.12 KSU variants
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        variant: [vanilla, droidspaces]
+    steps:
+      - name: Checkout kernel
+        uses: actions/checkout@v4
+        with:
+          repository: Rosemary-neko/android_kernel_xiaomi_sm8150
+          ref: rosemary-ksu-ext
+          fetch-depth: 1
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/aspnet || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bc bison flex libssl-dev libelf-dev libdw-dev libyaml-dev device-tree-compiler python3 dwarves zip unzip rsync cpio
+
+      - name: Download Android clang r536225
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/toolchain"
+          curl -fL --retry 5 --retry-delay 3 --connect-timeout 30 -o /tmp/clang-r536225.tar.gz \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r536225.tar.gz"
+          tar -xzf /tmp/clang-r536225.tar.gz -C "$RUNNER_TEMP/toolchain"
+          rm -f /tmp/clang-r536225.tar.gz
+          echo "$RUNNER_TEMP/toolchain/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/toolchain/bin/clang" --version
+
+      - name: Configure kernel
+        run: |
+          set -euo pipefail
+          O=out
+          V="${{ matrix.variant }}"
+          make O="$O" ARCH=arm64 LLVM=1 raphael_android_defconfig
+          scripts/kconfig/merge_config.sh -m -O "$O" "$O/.config" "arch/arm64/configs/raphael/ksu-$V.config"
+          make O="$O" ARCH=arm64 LLVM=1 olddefconfig
+          echo "=== ${V} effective config ==="
+          grep -E '^CONFIG_(KSU|KSU_SUSFS|LOCALVERSION|NF_TABLES|SYSVIPC|IPC_NS|NOMOUNT|DEBUG_INFO_BTF|LTO_CLANG_THIN)=' "$O/.config" || true
+          grep -q '^CONFIG_KSU=y' "$O/.config"
+
+      - name: Compile KSU objects (fast fail)
+        run: |
+          set -o pipefail
+          make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" security/selinux/ 2>&1 | tee selinux-build.log
+          make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" drivers/kernelsu/ 2>&1 | tee ksu-build.log
+          test -f out/drivers/kernelsu/built-in.a
+
+      - name: Build kernel and device trees
+        run: |
+          set -o pipefail
+          make O=out ARCH=arm64 LLVM=1 -j2 Image.gz dtbs 2>&1 | tee build.log
+
+      - name: Collect artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          V="${{ matrix.variant }}"
+          cp out/arch/arm64/boot/Image.gz dist/Image.gz
+          cp out/arch/arm64/boot/dts/qcom/sm8150-xiaomi-raphael.dtb dist/raphael.dtb
+          cp out/arch/arm64/boot/dts/qcom/sm8150-xiaomi-raphael-overlay.dtbo dist/raphael-overlay.dtbo
+          cp out/.config "dist/kernel-${V}.config"
+          cp out/System.map "dist/System.map-${V}"
+          (cd out && sha256sum ../dist/Image.gz ../dist/raphael.dtb ../dist/raphael-overlay.dtbo) | tee dist/SHA256SUMS
+          ls -lh dist
+
+      - name: Upload build artifacts
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: raphael-6.12-ksu-${{ matrix.variant }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.variant }}
+          path: |
+            build.log
+            selinux-build.log
+            ksu-build.log
+            out/.config
+          if-no-files-found: ignore
+          retention-days: 7
